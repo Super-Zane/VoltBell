@@ -222,7 +222,7 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         nc.addObserver(self,selector:#selector(sleepNow),name:NSWorkspace.willSleepNotification,object:nil)
         check()
     }
-    func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,withCompletionHandler done:@escaping (UNNotificationPresentationOptions)->Void){ done([.banner]) }
+    func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,withCompletionHandler done:@escaping (UNNotificationPresentationOptions)->Void){ done([.banner,.list]) }
     @objc func sleepNow(){ sleeping = true; timer?.invalidate(); player?.stop(); save() }
     @objc func wake(){ sleeping = false; ensureStatusItemVisible(); check() }
     func play(_ i:Int){
@@ -473,6 +473,14 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         save(); check()
     }
     var fields = [NSTextField]()
+    @objc func intervalChanged(_ sender:NSComboBox) {
+        guard let v = parseInterval(sender.stringValue), (0...1).contains(sender.tag) else { return }
+        opts.seconds[sender.tag] = v
+        sender.stringValue = v == 0 ? tr("仅一次","Once") : String(v)
+        cycle.warning = -1
+        cycle.next = v > 0 ? Date().timeIntervalSince1970 + Double(v) : 1e15
+        save(); check()
+    }
     func parseInterval(_ raw:String)->Int? {
         let s = raw.trimmingCharacters(in:.whitespacesAndNewlines)
         if s.isEmpty || s == "0" || s == "仅一次" || s.lowercased() == "once" { return 0 }
@@ -507,14 +515,21 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
             f.bezelStyle = .roundedBezel
             f.widthAnchor.constraint(equalToConstant:48).isActive = true
             return f
-        } + opts.seconds.map { n in
-            let f = NSTextField(string: n == 0 ? tr("仅一次","Once") : String(n))
+        } + opts.seconds.enumerated().map { idx, n in
+            let f = NSComboBox()
+            f.tag = idx
+            f.isEditable = true
+            f.completes = false
+            f.usesDataSource = false
+            f.addItems(withObjectValues: [tr("仅一次","Once"), "15", "30", "60", "120", "300"])
+            f.stringValue = n == 0 ? tr("仅一次","Once") : String(n)
             f.alignment = .center
-            f.font = .monospacedDigitSystemFont(ofSize:13,weight:.medium)
-            f.bezelStyle = .roundedBezel
+            f.font = .monospacedDigitSystemFont(ofSize:12,weight:.medium)
             f.placeholderString = tr("仅一次","Once")
-            f.toolTip = tr("输入 1–3600 秒，或输入 0 / 留空 / 仅一次","Enter 1–3600 s, or 0 / empty / Once")
-            f.widthAnchor.constraint(equalToConstant:58).isActive = true
+            f.toolTip = tr("下拉选择「仅一次」或常用秒数，也可手动输入 1–3600 秒","Pick Once or a preset, or type 1–3600 s")
+            f.target = self
+            f.action = #selector(intervalChanged)
+            f.widthAnchor.constraint(equalToConstant:84).isActive = true
             return f
         }
         func box(_ s:String,_ on:Bool,_ i:Int)->NSButton {
@@ -540,7 +555,7 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         logo.imageScaling = .scaleProportionallyUpOrDown
         logo.widthAnchor.constraint(equalToConstant:48).isActive = true
         logo.heightAnchor.constraint(equalToConstant:48).isActive = true
-        let versionBadge = label("v1.12",11,.semibold,.secondaryLabelColor)
+        let versionBadge = label("v1.13",11,.semibold,.secondaryLabelColor)
         let titleStack = row([row([label("VoltBell",22,.bold),versionBadge],false,8,.lastBaseline),label(tr("电池电量守护与分档提醒","Smart battery monitor & alerts"),12,.regular,.secondaryLabelColor)],true,2,.leading)
         simLabel.font = .monospacedDigitSystemFont(ofSize:13,weight:.semibold)
         let statusPill = pill(row([live,simLabel],false,8))
