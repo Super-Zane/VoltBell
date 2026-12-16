@@ -555,7 +555,7 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         logo.imageScaling = .scaleProportionallyUpOrDown
         logo.widthAnchor.constraint(equalToConstant:48).isActive = true
         logo.heightAnchor.constraint(equalToConstant:48).isActive = true
-        let versionBadge = label("v1.13",11,.semibold,.secondaryLabelColor)
+        let versionBadge = label("v1.14",11,.semibold,.secondaryLabelColor)
         let titleStack = row([row([label("VoltBell",22,.bold),versionBadge],false,8,.lastBaseline),label(tr("电池电量守护与分档提醒","Smart battery monitor & alerts"),12,.regular,.secondaryLabelColor)],true,2,.leading)
         simLabel.font = .monospacedDigitSystemFont(ofSize:13,weight:.semibold)
         let statusPill = pill(row([live,simLabel],false,8))
@@ -685,7 +685,7 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         hide(); precondition(!panel.isVisible); show(); toggle(); precondition(cycle.quiet && panel.isVisible)
         sim = (9,true); check(); precondition(!panel.isVisible && !cycle.quiet)
         for i in 0..<5 { play(i); precondition(player?.url?.lastPathComponent == Library.original[i]+".wav") }
-        opts.tones = ["Ocean-0","Ocean-1","Ocean-2","Ocean-3","Ocean-4"]
+        opts.tones = ["Ocean-0","Ocean-deleted","Ocean-2","Ocean-3","Ocean-4"]
         precondition(selections == Library.original)
         opts.tones = nil
         testSounds()

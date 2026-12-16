@@ -14,7 +14,7 @@ struct Tone {
     }
 }
 enum Library {
-    static let original = ["Desk-bell","Ocean-1","Ocean-dialog-warning","Ocean-Battery-Caution","Ocean-1"]
+    static let original = ["Desk-dialog-warning","Desk-dialog-warning","Desk-dialog-warning","Ocean-dialog-warning","Ocean-Battery-Caution"]
     static let tones:[Tone] = {
         var list = [Tone]()
         func add(_ group:String,_ key:String,_ name:String) {

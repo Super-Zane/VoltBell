@@ -6,7 +6,7 @@ struct Options: Codable {
     var tones: [String]?
     var levels = [50,40,30,20,10]
     var seconds = [60,15]
-    var volumes = [35,40,45,50,55]
+    var volumes = [100,100,100,44,65]
     var sound = true, visual = true
 }
 struct Cycle: Codable {
