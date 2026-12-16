@@ -1,0 +1,8 @@
+SPDX-FileCopyrightText: 2023 Guilherme Marçal Silva <guimarcalsilva@gmail.com>
+
+SPDX-License-Identifier: CC-BY-SA-4.0
+KDE Ocean — battery-low.oga
+https://github.com/KDE/ocean-sound-theme/blob/master/ocean/stereo/battery-low.oga
+https://creativecommons.org/licenses/by-sa/4.0/
+Converted from Ogg to PCM WAV for preview. CC BY-SA 4.0.
+Ocean-1 is the original WAV conversion of battery-low.oga.
