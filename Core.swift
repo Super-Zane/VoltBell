@@ -1,6 +1,8 @@
 import Foundation
 struct Options: Codable {
     var unplugSound: Bool? = nil
+    var corner: String? = nil
+    var menuIcon: String? = nil
     var tones: [String]?
     var levels = [50,40,30,20,10]
     var seconds = [60,15]
@@ -25,10 +27,11 @@ struct Cycle: Codable {
             if fresh { next = time }
         } else if warning >= 3 && percent >= o.levels[warning]+2 {
             warning = level >= 3 ? level : -1
-            if warning == 3 { next = time + Double(o.seconds[0]) }
+            if warning == 3 { next = o.seconds[0] > 0 ? time + Double(o.seconds[0]) : 1e15 }
         }
         if warning >= 3 && time >= next {
-            next = time + Double(o.seconds[warning-3])
+            let sec = o.seconds[warning-3]
+            next = sec > 0 ? time + Double(sec) : 1e15
             play = true
         }
         return (notice, play && !quiet && o.sound ? max(level,warning) : nil)

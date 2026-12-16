@@ -62,6 +62,44 @@ func gauge(_ percent:Int,_ tint:NSColor,_ width:CGFloat)->NSImage {
         return true
     }
 }
+func capsuleBattery(_ percent:Int,_ ac:Bool)->NSImage {
+    let w: CGFloat = ac ? 34 : 28
+    let h: CGFloat = 14
+    let img = NSImage(size:NSSize(width:w,height:h),flipped:false) { _ in
+        let ctx = NSGraphicsContext.current!.cgContext
+        let bodyW: CGFloat = w - 3.5
+        let bodyRect = NSRect(x:0.5,y:1,width:bodyW,height:h-2)
+        let bodyPath = NSBezierPath(roundedRect:bodyRect,xRadius:3.5,yRadius:3.5)
+        // Translucent battery body background
+        NSColor.black.withAlphaComponent(0.38).setFill()
+        bodyPath.fill()
+        // Terminal nub on right
+        let nub = NSBezierPath(roundedRect:NSRect(x:bodyW+1.2,y:(h-5)/2,width:2.0,height:5),xRadius:1,yRadius:1)
+        NSColor.black.withAlphaComponent(0.48).setFill()
+        nub.fill()
+        // Filled charge level clipped inside body
+        ctx.saveGState()
+        bodyPath.addClip()
+        let fillW = max(2, bodyW * CGFloat(max(0,min(100,percent))) / 100.0)
+        NSColor.black.setFill()
+        NSRect(x:bodyRect.minX,y:bodyRect.minY,width:fillW,height:bodyRect.height).fill()
+        // Knock out percentage text (+ bolt if AC) cleanly
+        ctx.setBlendMode(.destinationOut)
+        let text = ac ? "\(percent)⚡" : "\(percent)"
+        let fontSize: CGFloat = percent >= 100 ? 7.5 : 8.5
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize:fontSize,weight:.bold),
+            .foregroundColor: NSColor.black
+        ]
+        let s = NSAttributedString(string:text,attributes:attrs)
+        let sz = s.size()
+        s.draw(at:NSPoint(x:bodyRect.minX + (bodyW - sz.width)/2, y:bodyRect.minY + (bodyRect.height - sz.height)/2 + 0.3))
+        ctx.restoreGState()
+        return true
+    }
+    img.isTemplate = true
+    return img
+}
 func card(_ view:NSView,_ padH:CGFloat=18,_ padV:CGFloat=14,_ radius:CGFloat=14)->NSBox {
     let box = NSBox(); box.boxType = .custom; box.titlePosition = .noTitle
     box.borderWidth = 1; box.borderColor = NSColor.separatorColor.withAlphaComponent(0.55)
@@ -117,12 +155,39 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         bar.isVisible = true
         bar.menu = menu
     }
-    func positionPanelTopRight() {
+    func cornerMask(_ radius: CGFloat) -> NSImage {
+        let size = radius * 2 + 2
+        let img = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        img.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+        img.resizingMode = .stretch
+        return img
+    }
+    var panelCorner: String { opts.corner ?? "bottomRight" }
+    var menuIconStyle: String { opts.menuIcon ?? "charger" }
+    func positionPanel() {
         let screen = NSScreen.main ?? NSScreen.screens.first
         guard let visible = screen?.visibleFrame else { return }
         let margin: CGFloat = 16
-        let x = visible.maxX - panel.frame.width - margin
-        let y = visible.maxY - panel.frame.height - margin
+        let x: CGFloat
+        let y: CGFloat
+        switch panelCorner {
+        case "topLeft":
+            x = visible.minX + margin
+            y = visible.maxY - panel.frame.height - margin
+        case "topRight":
+            x = visible.maxX - panel.frame.width - margin
+            y = visible.maxY - panel.frame.height - margin
+        case "bottomLeft":
+            x = visible.minX + margin
+            y = visible.minY + margin
+        default: // bottomRight
+            x = visible.maxX - panel.frame.width - margin
+            y = visible.minY + margin
+        }
         panel.setFrameOrigin(NSPoint(x: x, y: y))
     }
     func save(){
@@ -205,12 +270,32 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         last = reading
         let prefix = sim == nil ? "" : tr("模拟 ","Test ")
         let color:NSColor = warn == 4 ? .systemRed : .systemOrange
-        let symbol = ac ? "battery.100.bolt" : warn >= 3 ? "battery.0" : "battery.\(min(100,max(0,(p+12)/25*25)))"
-        bar.button?.image = NSImage(systemSymbolName:symbol,accessibilityDescription:"VoltBell")
-        bar.button?.imagePosition = .imageLeading
-        bar.button?.contentTintColor = warn >= 3 ? color : nil
-        bar.button?.font = .monospacedDigitSystemFont(ofSize:12,weight:warn >= 3 ? .semibold : .regular)
-        bar.button?.title = " " + prefix + (warn >= 3 ? "! \(p)%" : "\(p)%")
+        switch menuIconStyle {
+        case "capsule":
+            bar.button?.image = capsuleBattery(p, ac)
+            bar.button?.imagePosition = .imageLeading
+            bar.button?.contentTintColor = warn >= 3 ? color : nil
+            bar.button?.font = .monospacedDigitSystemFont(ofSize:12,weight:.semibold)
+            bar.button?.title = prefix.isEmpty ? (warn >= 3 ? " !" : "") : " " + prefix
+        case "bolt":
+            bar.button?.image = NSImage(systemSymbolName: ac ? "bolt.fill" : "bolt", accessibilityDescription:"VoltBell")
+            bar.button?.imagePosition = .imageLeading
+            bar.button?.contentTintColor = warn >= 3 ? color : nil
+            bar.button?.font = .monospacedDigitSystemFont(ofSize:12,weight:warn >= 3 ? .semibold : .regular)
+            bar.button?.title = " " + prefix + (warn >= 3 ? "! \(p)%" : "\(p)%")
+        case "bell":
+            bar.button?.image = NSImage(systemSymbolName: warn >= 3 ? "bell.badge.fill" : "bell.fill", accessibilityDescription:"VoltBell")
+            bar.button?.imagePosition = .imageLeading
+            bar.button?.contentTintColor = warn >= 3 ? color : nil
+            bar.button?.font = .monospacedDigitSystemFont(ofSize:12,weight:warn >= 3 ? .semibold : .regular)
+            bar.button?.title = " " + prefix + (warn >= 3 ? "! \(p)%" : "\(p)%")
+        default: // charger
+            bar.button?.image = NSImage(systemSymbolName: ac ? "powerplug.fill" : "powerplug", accessibilityDescription:"VoltBell")
+            bar.button?.imagePosition = .imageLeading
+            bar.button?.contentTintColor = warn >= 3 ? color : nil
+            bar.button?.font = .monospacedDigitSystemFont(ofSize:12,weight:warn >= 3 ? .semibold : .regular)
+            bar.button?.title = " " + prefix + (warn >= 3 ? "! \(p)%" : "\(p)%")
+        }
         bar.button?.toolTip = "\(p)% " + (ac ? tr("外接电源","External power") : tr("电池供电","On battery"))
         live.image = gauge(p,ac ? .systemGreen : warn >= 3 ? color : .systemTeal,40)
         simLabel.stringValue = prefix + (bar.button?.toolTip ?? "")
@@ -225,8 +310,9 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
             mute.title = muteText
             mute.image = NSImage(systemSymbolName: cycle.quiet ? "speaker.wave.2.fill" : "speaker.slash.fill", accessibilityDescription: nil)
             if !panel.isVisible {
-                positionPanelTopRight()
+                positionPanel()
                 panel.orderFrontRegardless()
+                panel.invalidateShadow()
             }
         } else { panel.orderOut(nil) }
         if let notice, !checking {
@@ -249,7 +335,7 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         }
         let unplugPlayed = disconnected && playDisconnect()
         if !unplugPlayed, let tone { play(tone) }
-        if warn >= 3 && opts.sound && !cycle.quiet { delay = min(delay,max(0.2,cycle.next-now)) }
+        if warn >= 3 && opts.sound && !cycle.quiet && opts.seconds[warn-3] > 0 { delay = min(delay,max(0.2,cycle.next-now)) }
         if old.next != cycle.next || old.reached != cycle.reached || old.warning != warn || (ac && (old.quiet || old.hidden)) || sim != nil { save() }
     }
     var muteText:String { cycle.quiet ? tr("恢复本轮声音","Resume sound") : tr("本轮静音","Mute this cycle") }
@@ -261,6 +347,7 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         panelGlass.material = .hudWindow
         panelGlass.blendingMode = .behindWindow
         panelGlass.state = .active
+        panelGlass.maskImage = cornerMask(18)
         panelGlass.wantsLayer = true
         panelGlass.layer?.cornerRadius = 18
         panelGlass.layer?.masksToBounds = true
@@ -291,7 +378,8 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         ])
         panel.contentView = panelGlass
         panel.setContentSize(.init(width:340,height:132))
-        positionPanelTopRight()
+        positionPanel()
+        panel.invalidateShadow()
     }
     @objc func toggle(){
         cycle.quiet.toggle(); player?.stop(); save(); check()
@@ -348,6 +436,18 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
             check()
         }
     }
+    @objc func chooseCorner(_ sender:NSPopUpButton) {
+        guard let key = sender.selectedItem?.representedObject as? String else { return }
+        opts.corner = key
+        save()
+        if panel.isVisible { positionPanel() }
+    }
+    @objc func chooseMenuIcon(_ sender:NSPopUpButton) {
+        guard let key = sender.selectedItem?.representedObject as? String else { return }
+        opts.menuIcon = key
+        save()
+        check()
+    }
     @objc func volume(_ b:NSSlider){ opts.volumes[b.tag] = b.integerValue; b.toolTip = "\(b.integerValue)%"; save() }
     @objc func change(_ b:NSButton){
         switch b.tag {
@@ -373,15 +473,24 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         save(); check()
     }
     var fields = [NSTextField]()
+    func parseInterval(_ raw:String)->Int? {
+        let s = raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        if s.isEmpty || s == "0" || s == "仅一次" || s.lowercased() == "once" { return 0 }
+        guard let v = Int(s), (1...3600).contains(v) else { return nil }
+        return v
+    }
     @objc func apply(){
-        let a = fields.map{$0.integerValue}
-        guard a[0] <= 99, a[4] >= 1, (1...4).allSatisfy({a[$0-1]>a[$0]}),a[3]-a[4]>=2,
-              a[5...].allSatisfy({(1...3600).contains($0)}) else {
-            let alert = NSAlert(); alert.messageText = tr("阈值须从 99 到 1 递减，末两档至少相差 2。间隔为 1–3600 秒。","Use descending levels 99–1, last two separated by ≥2. Intervals 1–3600 s."); alert.runModal(); return
+        let levels = fields.prefix(5).map{$0.integerValue}
+        let intervals = fields.suffix(2).compactMap{parseInterval($0.stringValue)}
+        guard levels[0] <= 99, levels[4] >= 1, (1...4).allSatisfy({levels[$0-1]>levels[$0]}), levels[3]-levels[4]>=2,
+              intervals.count == 2 else {
+            let alert = NSAlert(); alert.messageText = tr("阈值须从 99 到 1 递减，末两档至少相差 2。间隔为 1–3600 秒，或输入 0 / 仅一次。","Use descending levels 99–1, last two separated by ≥2. Intervals 1–3600 s, or 0 / Once."); alert.runModal(); return
         }
-        opts.levels = Array(a.prefix(5)); opts.seconds = Array(a.suffix(2))
-        cycle.warning = -1; cycle.next = Date().timeIntervalSince1970 + Double(opts.seconds[last.map{$0.0 < a[4]} == true ? 1 : 0])
-        save(); check()
+        opts.levels = levels; opts.seconds = intervals
+        let idx = last.map{$0.0 < levels[4]} == true ? 1 : 0
+        cycle.warning = -1
+        cycle.next = opts.seconds[idx] > 0 ? Date().timeIntervalSince1970 + Double(opts.seconds[idx]) : 1e15
+        save(); check(); settings()
     }
     @objc func permissions(){
         NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
@@ -391,12 +500,21 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         prefs.titlebarAppearsTransparent = true
         prefs.titleVisibility = .hidden
         prefs.backgroundColor = .windowBackgroundColor
-        fields = (opts.levels+opts.seconds).map { n in
+        fields = opts.levels.map { n in
             let f = NSTextField(string:String(n))
             f.alignment = .center
             f.font = .monospacedDigitSystemFont(ofSize:13,weight:.medium)
             f.bezelStyle = .roundedBezel
             f.widthAnchor.constraint(equalToConstant:48).isActive = true
+            return f
+        } + opts.seconds.map { n in
+            let f = NSTextField(string: n == 0 ? tr("仅一次","Once") : String(n))
+            f.alignment = .center
+            f.font = .monospacedDigitSystemFont(ofSize:13,weight:.medium)
+            f.bezelStyle = .roundedBezel
+            f.placeholderString = tr("仅一次","Once")
+            f.toolTip = tr("输入 1–3600 秒，或输入 0 / 留空 / 仅一次","Enter 1–3600 s, or 0 / empty / Once")
+            f.widthAnchor.constraint(equalToConstant:58).isActive = true
             return f
         }
         func box(_ s:String,_ on:Bool,_ i:Int)->NSButton {
@@ -422,18 +540,58 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         logo.imageScaling = .scaleProportionallyUpOrDown
         logo.widthAnchor.constraint(equalToConstant:48).isActive = true
         logo.heightAnchor.constraint(equalToConstant:48).isActive = true
-        let versionBadge = label("v1.11",11,.semibold,.secondaryLabelColor)
+        let versionBadge = label("v1.12",11,.semibold,.secondaryLabelColor)
         let titleStack = row([row([label("VoltBell",22,.bold),versionBadge],false,8,.lastBaseline),label(tr("电池电量守护与分档提醒","Smart battery monitor & alerts"),12,.regular,.secondaryLabelColor)],true,2,.leading)
         simLabel.font = .monospacedDigitSystemFont(ofSize:13,weight:.semibold)
         let statusPill = pill(row([live,simLabel],false,8))
         let header = row([logo,titleStack,NSView(),statusPill],false,12,.centerY)
 
-        let togglesCard = card(row([
+        let cornerPicker = NSPopUpButton(frame:.zero,pullsDown:false)
+        for (key, caption) in [
+            ("bottomRight", tr("右下角","Bottom Right")),
+            ("topRight", tr("右上角","Top Right")),
+            ("topLeft", tr("左上角","Top Left")),
+            ("bottomLeft", tr("左下角","Bottom Left"))
+        ] {
+            let item = NSMenuItem(title:caption,action:nil,keyEquivalent:"")
+            item.representedObject = key
+            cornerPicker.menu?.addItem(item)
+        }
+        if let item = cornerPicker.itemArray.first(where:{$0.representedObject as? String == panelCorner}) {
+            cornerPicker.select(item)
+        }
+        cornerPicker.target = self; cornerPicker.action = #selector(chooseCorner)
+
+        let iconPicker = NSPopUpButton(frame:.zero,pullsDown:false)
+        for (key, caption) in [
+            ("charger", tr("充电器","Charger")),
+            ("capsule", tr("胶囊电池","Capsule battery")),
+            ("bolt", tr("闪电","Bolt")),
+            ("bell", tr("铃铛","Bell"))
+        ] {
+            let item = NSMenuItem(title:caption,action:nil,keyEquivalent:"")
+            item.representedObject = key
+            iconPicker.menu?.addItem(item)
+        }
+        if let item = iconPicker.itemArray.first(where:{$0.representedObject as? String == menuIconStyle}) {
+            iconPicker.select(item)
+        }
+        iconPicker.target = self; iconPicker.action = #selector(chooseMenuIcon)
+
+        let togglesRow1 = row([
             box(tr("声音提醒","Sound"),opts.sound,0),
             box(tr("视觉提醒","Visuals"),opts.visual,1),
             box(tr("拔电提示音","Unplug sound"),opts.unplugSound == true,4),
             box(tr("登录时启动","Open at login"),FileManager.default.fileExists(atPath:agent.path),2)
-        ],false,20),18,12,12)
+        ],false,20)
+        let togglesRow2 = row([
+            label(tr("浮窗位置","Alert corner"),12,.medium,.secondaryLabelColor),
+            cornerPicker,
+            NSView(),
+            label(tr("菜单栏图标","Menu bar icon"),12,.medium,.secondaryLabelColor),
+            iconPicker
+        ],false,10)
+        let togglesCard = card(row([togglesRow1,togglesRow2],true,10,.leading),18,12,12)
 
         let group = card(grid,18,16,14)
         let applyButton = button(tr("应用阈值和间隔","Apply levels & intervals"),#selector(apply),0,"checkmark.circle.fill")
@@ -494,13 +652,20 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         precondition(feed(10,84).1 == nil && feed(9,85).1 == 4)
         c.quiet = true; _ = feed(9,86,true); precondition(!c.quiet && c.reached == -1)
         precondition(feed(29,87) == (2,2) && feed(40,88).0 == nil)
+        var onceOpts = opts; onceOpts.seconds = [0,0]
+        var onceCycle = Cycle()
+        precondition(onceCycle.update(19,false,onceOpts,10).tone == 3)
+        precondition(onceCycle.update(19,false,onceOpts,500).tone == nil)
+        precondition(onceCycle.update(9,false,onceOpts,600).tone == 4)
+        precondition(onceCycle.update(9,false,onceOpts,1200).tone == nil)
+        precondition(parseInterval("0") == 0 && parseInterval("") == 0 && parseInterval("仅一次") == 0 && parseInterval("Once") == 0 && parseInterval("60") == 60 && parseInterval("-1") == nil)
         buildPanel(); settings(); settings()
         sim = (80,false); check(); sleepNow(); sim = (9,false); wake()
         precondition(bar.isVisible)
         precondition(panel.isVisible && cycle.warning == 4 && cycle.reached == 4)
         if let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
             precondition(abs(panel.frame.maxX - (visible.maxX - 16)) < 2)
-            precondition(abs(panel.frame.maxY - (visible.maxY - 16)) < 2)
+            precondition(abs(panel.frame.minY - (visible.minY + 16)) < 2)
         }
         hide(); precondition(!panel.isVisible); show(); toggle(); precondition(cycle.quiet && panel.isVisible)
         sim = (9,true); check(); precondition(!panel.isVisible && !cycle.quiet)
