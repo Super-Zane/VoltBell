@@ -122,7 +122,7 @@ func pill(_ view:NSView,_ tint:NSColor = .controlBackgroundColor)->NSBox {
     box.heightAnchor.constraint(equalTo: view.heightAnchor,constant:16).isActive = true
     return box
 }
-class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenuDelegate {
+class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenuDelegate,NSWindowDelegate {
     let bar = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
     let menu = NSMenu()
     let live = NSImageView()
@@ -136,8 +136,11 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
     let prefs = NSWindow(contentRect:.zero,styleMask:[.titled,.closable,.fullSizeContentView],backing:.buffered,defer:false)
     var mute:NSButton!, simLabel = label(""), auth = label("",11,.medium,.secondaryLabelColor)
     var opts = Options(), cycle = Cycle(), real = Cycle()
-    var sim:(Int,Bool)?, last:(Int,Bool)?, player:AVAudioPlayer?, timer:Timer?
+    var sim:(Int,Bool)?, last:(Int,Bool)?, player:Playback?, timer:Timer?
     var source:CFRunLoopSource?, sleeping = false
+    var simulationLimit = SimulationLimit()
+    var recoverOnRead = true, audioFailed = false
+    let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/VoltBellAudio")
     let defaults = UserDefaults(suiteName:id)!
     func button(_ s:String,_ action:Selector,_ tag:Int=0,_ symbol:String?=nil)->NSButton {
         let b = NSButton(title:s,target:self,action:action)
@@ -198,11 +201,13 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
     func applicationDidFinishLaunching(_ notification:Notification){
         if checking { test(); exit(0) }
         if NSRunningApplication.runningApplications(withBundleIdentifier:Bundle.main.bundleIdentifier!).count > 1 { exit(0) }
+        defaults.set(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString"), forKey:"runningVersion")
         let decoder = JSONDecoder()
         opts = (try? decoder.decode(Options.self,from:defaults.data(forKey:"options") ?? Data())) ?? Options()
         cycle = (try? decoder.decode(Cycle.self,from:defaults.data(forKey:"cycle") ?? Data())) ?? Cycle()
         if opts.tones?.contains("Ocean-power-unplug") == true { opts.tones = selections; save() }
         menu.delegate = self
+        prefs.delegate = self
         ensureStatusItemVisible()
         if !CommandLine.arguments.contains("--background") { settings() }
         buildPanel()
@@ -211,25 +216,84 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         func status() {
             center.getNotificationSettings { s in
                 self.defaults.set(s.authorizationStatus.rawValue,forKey:"notificationStatus")
+                self.defaults.set(ProcessInfo.processInfo.processIdentifier,forKey:"notificationPID")
             }
         }
         status()
         center.requestAuthorization(options:[.alert]) { _,_ in status(); DispatchQueue.main.async { self.check() } }
-        source = IOPSNotificationCreateRunLoopSource({ _ in app.check() },nil)?.takeRetainedValue()
-        if let source { CFRunLoopAddSource(CFRunLoopGetMain(),source,.commonModes) }
+        registerPowerEvents()
+        defaults.set(FileManager.default.isExecutableFile(atPath:helper.path),forKey:"audioFallbackReady")
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(self,selector:#selector(wake),name:NSWorkspace.didWakeNotification,object:nil)
         nc.addObserver(self,selector:#selector(sleepNow),name:NSWorkspace.willSleepNotification,object:nil)
+        nc.addObserver(self,selector:#selector(screenAwake),name:NSWorkspace.screensDidWakeNotification,object:nil)
         check()
     }
     func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,withCompletionHandler done:@escaping (UNNotificationPresentationOptions)->Void){ done([.banner,.list]) }
-    @objc func sleepNow(){ sleeping = true; timer?.invalidate(); player?.stop(); save() }
-    @objc func wake(){ sleeping = false; ensureStatusItemVisible(); check() }
-    func play(_ i:Int){
+    func registerPowerEvents() {
+        if let source { CFRunLoopSourceInvalidate(source) }
+        source = IOPSNotificationCreateRunLoopSource({ _ in app.check() },nil)?.takeRetainedValue()
+        if let source { CFRunLoopAddSource(CFRunLoopGetMain(),source,.commonModes) }
+    }
+    @objc func sleepNow(){
+        sleeping = true
+        timer?.invalidate()
+        if !checking { finishSimulation() }
         player?.stop()
+        save()
+    }
+    @objc func screenAwake(){ if sleeping { wake() } else { check() } }
+    @objc func wake(){
+        sleeping = false
+        recoverOnRead = true
+        if !checking { registerPowerEvents() }
+        check()
+    }
+    func output(_ file:URL?, _ data:Data?, _ volume:Float, _ kind:String) -> Playback {
+        player?.stop()
+        let sound = Playback(url:file, data:data, fallback:helper)
+        sound.volume = volume
+        if !checking {
+            let context = sim == nil ? "live" : "simulation"
+            let key = sim == nil ? "lastAudio" : "lastSimulationAudio"
+            let automatic = sim == nil && kind.hasPrefix("alert ")
+            sound.onResult = { [weak self] state in
+                let message = "\(context) \(kind) \(state)"
+                self?.defaults.set("\(Date()) \(message)",forKey:key)
+                NSLog("VoltBell audio %@", message)
+                guard let self, automatic else { return }
+                if state.hasPrefix("completed") || state.hasPrefix("failed") || (state == "cancelled" && !self.sleeping) {
+                    self.cycle.inFlight = nil
+                    self.save()
+                    if state != "cancelled" {
+                        let failed = state.hasPrefix("failed")
+                        if failed != self.audioFailed {
+                            self.audioFailed = failed
+                            if self.cycle.warning >= 3 && self.opts.visual && !self.cycle.hidden {
+                                self.updateSubtitle(self.cycle.warning)
+                                if failed { self.panel.orderFrontRegardless() }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        player = sound
+        return sound
+    }
+    func play(_ i:Int, preview:Bool = false){
         let key = selections[i]
-        player = Library.tones.first(where:{$0.key == key})?.load() ?? (try? AVAudioPlayer(data:wave(i)))
-        player?.volume = Float(opts.volumes[i])/100
+        let tone = Library.tones.first(where:{$0.key == key})
+        let file = tone?.url.flatMap { (url:URL) -> URL? in
+            guard let audio = try? AVAudioFile(forReading:url), audio.length > 0 else { return nil }
+            return url
+        }
+        let mode = preview ? "preview" : "alert"
+        _ = output(file, file == nil ? wave(tone?.synth ?? i) : nil, Float(opts.volumes[i])/100, "\(mode) level=\(i) tone=\(key)")
+        if !checking && sim == nil && !preview {
+            cycle.inFlight = i
+            save()
+        }
         if !checking { let ok = player?.play() ?? false; if sim != nil { defaults.set("level=\(i) playing=\(ok) panel=\(panel.isVisible)",forKey:"lastPreview")
             if sequence != nil {
                 var log = defaults.stringArray(forKey:"demoLog") ?? []
@@ -250,21 +314,38 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
                 RunLoop.main.add(t,forMode:.common); timer = t
             }
         }
+        if !checking && (source.map { !CFRunLoopSourceIsValid($0) } ?? true) { registerPowerEvents() }
         let physical = checking ? nil : battery()
+        let uptime = ProcessInfo.processInfo.systemUptime
+        if sim != nil && simulationLimit.mustReturn(at:uptime,physical:physical,warning:opts.levels[3]) {
+            finishSimulation()
+        }
+        if !checking {
+            if source == nil { delay = 10 }
+            if physical?.1 == false { delay = min(delay,20) }
+            if sim != nil, let limit = simulationLimit.until { delay = min(delay,10,max(0.2,limit-uptime)) }
+            if recoverOnRead { delay = min(delay,5) }
+        }
         let disconnected = physical.map { edge.observe($0.1) } ?? false
         if sim != nil && physical?.1 == true { real = Cycle() }
         guard let reading = sim ?? physical else { delay = 5; return }
         let (p,ac) = reading, now = Date().timeIntervalSince1970
         let old = cycle
-        let (notice,tone) = cycle.update(p,ac,opts,now)
+        let recovering = recoverOnRead && sim == nil
+        let (notice,tone) = cycle.update(p,ac,opts,now,resuming:recovering)
+        if sim == nil { recoverOnRead = false }
+        if ac || cycle.quiet || !opts.sound { audioFailed = false }
         let warn = cycle.warning
         if ac && last?.1 != true {
             player?.stop()
             if !checking && sim == nil { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
         }
-        if !checking && sim == nil && (last?.0 != p || last?.1 != ac) {
-            defaults.set(ProcessInfo.processInfo.processIdentifier,forKey:"readingPID")
-            defaults.set("\(p)% AC=\(ac) events=\(source != nil)",forKey:"lastReading")
+        if !checking && sim == nil {
+            let stamp = "\(p)% AC=\(ac) events=\(source != nil)"
+            if recovering || defaults.string(forKey:"lastReading") != stamp {
+                defaults.set(ProcessInfo.processInfo.processIdentifier,forKey:"readingPID")
+                defaults.set(stamp,forKey:"lastReading")
+            }
         }
         if !checking { defaults.set(sim != nil,forKey:"simulating") }
         last = reading
@@ -301,15 +382,14 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         simLabel.stringValue = prefix + (bar.button?.toolTip ?? "")
         if warn >= 3 && opts.visual && !cycle.hidden {
             title.stringValue = prefix + names[warn]
-            subtitle.stringValue = warn == 4
-                ? tr("电量极低，请立即接通电源","Critically low — plug in immediately")
-                : tr("电量偏低，建议尽快接通电源","Battery is running low")
+            updateSubtitle(warn)
             value.stringValue = "\(p)%"; value.textColor = color
             icon.image = gauge(p,color,58)
             panelGlass.layer?.borderColor = color.withAlphaComponent(0.45).cgColor
             mute.title = muteText
             mute.image = NSImage(systemSymbolName: cycle.quiet ? "speaker.wave.2.fill" : "speaker.slash.fill", accessibilityDescription: nil)
-            if !panel.isVisible {
+            let onScreen = NSScreen.screens.contains { $0.visibleFrame.intersects(panel.frame) }
+            if !panel.isVisible || !onScreen || old.warning != warn {
                 positionPanel()
                 panel.orderFrontRegardless()
                 panel.invalidateShadow()
@@ -336,7 +416,16 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         let unplugPlayed = disconnected && playDisconnect()
         if !unplugPlayed, let tone { play(tone) }
         if warn >= 3 && opts.sound && !cycle.quiet && opts.seconds[warn-3] > 0 { delay = min(delay,max(0.2,cycle.next-now)) }
-        if old.next != cycle.next || old.reached != cycle.reached || old.warning != warn || (ac && (old.quiet || old.hidden)) || sim != nil { save() }
+        if old.inFlight != cycle.inFlight || old.next != cycle.next || old.reached != cycle.reached || old.warning != warn || (ac && (old.quiet || old.hidden)) || sim != nil { save() }
+    }
+    func updateSubtitle(_ warn:Int) {
+        if audioFailed && sim == nil {
+            subtitle.stringValue = tr("声音播放失败，请立即接电","Sound failed — connect power")
+        } else {
+            subtitle.stringValue = warn == 4
+                ? tr("电量极低，请立即接通电源","Critically low — plug in immediately")
+                : tr("电量偏低，建议尽快接通电源","Battery is running low")
+        }
     }
     var muteText:String { cycle.quiet ? tr("恢复本轮声音","Resume sound") : tr("本轮静音","Mute this cycle") }
     func buildPanel(){
@@ -386,7 +475,7 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
     }
     @objc func hide(){ cycle.hidden = true; save(); check() }
     @objc func show(){ cycle.hidden = false; save(); check() }
-    @objc func quit(){ save(); NSApp.terminate(nil) }
+    @objc func quit(){ player?.stop(); save(); NSApp.terminate(nil) }
     func menuNeedsUpdate(_ menu:NSMenu){
         menu.removeAllItems()
         func add(_ s:String,_ a:Selector?){
@@ -399,7 +488,7 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         menu.addItem(.separator())
         add(tr("设置…","Settings…"),#selector(settings)); add(tr("退出 VoltBell","Quit VoltBell"),#selector(quit))
     }
-    @objc func preview(_ b:NSButton){ play(b.tag) }
+    @objc func preview(_ b:NSButton){ play(b.tag, preview:true) }
     func applicationShouldHandleReopen(_ sender:NSApplication, hasVisibleWindows flag:Bool)->Bool {
         settings(); return true
     }
@@ -408,6 +497,7 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         sequence?.invalidate()
         defaults.removeObject(forKey:"demoLog")
         trigger(5)
+        guard sim != nil else { return }
         var step = 0
         let t = Timer(timeInterval:6,repeats:true) { [weak self] t in
             guard let self else { t.invalidate(); return }
@@ -424,17 +514,29 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         trigger(b.tag)
     }
     func trigger(_ i:Int){
-        if sim == nil { real = cycle; cycle = Cycle() }
+        if sim == nil {
+            if !checking, let (p,ac) = battery(), !ac && p < opts.levels[3] { check(); return }
+            player?.stop(); real = cycle; cycle = Cycle()
+        }
+        simulationLimit.extend(at:ProcessInfo.processInfo.systemUptime)
         if i == 5 { cycle = Cycle() }
         sim = (i >= 5 ? 100 : opts.levels[i] - (i>=3 ? 1 : 0),i == 6)
         check()
     }
-    @objc func end(){
+    func finishSimulation(){
         sequence?.invalidate(); sequence = nil
-        if sim != nil { sim = nil; cycle = real; player?.stop(); last = nil
-            if !checking { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers:["simulation"]) }
-            check()
+        simulationLimit.until = nil
+        guard sim != nil else { return }
+        player?.stop()
+        sim = nil; cycle = real; last = nil
+        if !checking {
+            defaults.set(false,forKey:"simulating")
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers:["simulation"])
         }
+    }
+    @objc func end(){ finishSimulation(); check() }
+    func windowWillClose(_ notification:Notification) {
+        if sim != nil { end() }
     }
     @objc func chooseCorner(_ sender:NSPopUpButton) {
         guard let key = sender.selectedItem?.representedObject as? String else { return }
@@ -555,7 +657,7 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         logo.imageScaling = .scaleProportionallyUpOrDown
         logo.widthAnchor.constraint(equalToConstant:48).isActive = true
         logo.heightAnchor.constraint(equalToConstant:48).isActive = true
-        let versionBadge = label("v1.14",11,.semibold,.secondaryLabelColor)
+        let versionBadge = label("v1.16",11,.semibold,.secondaryLabelColor)
         let titleStack = row([row([label("VoltBell",22,.bold),versionBadge],false,8,.lastBaseline),label(tr("电池电量守护与分档提醒","Smart battery monitor & alerts"),12,.regular,.secondaryLabelColor)],true,2,.leading)
         simLabel.font = .monospacedDigitSystemFont(ofSize:13,weight:.semibold)
         let statusPill = pill(row([live,simLabel],false,8))
@@ -650,6 +752,42 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         }
     }
     func test(){
+        let legacy = Data(#"{"warning":-1,"quiet":false,"hidden":false,"next":0,"reached":-1}"#.utf8)
+        precondition((try? JSONDecoder().decode(Cycle.self,from:legacy))?.reached == -1)
+        var lost = Cycle()
+        _ = lost.update(9,false,opts,0)
+        lost.inFlight = 4
+        var restarted = try! JSONDecoder().decode(Cycle.self,from:JSONEncoder().encode(lost))
+        precondition(restarted.update(8,false,opts,3,resuming:true) == (nil,4))
+        precondition(restarted.update(8,false,opts,4,resuming:true) == (nil,nil))
+        precondition(restarted.update(8,false,opts,18) == (nil,4))
+        precondition(lost.update(8,true,opts,5,resuming:true) == (nil,nil) && lost.inFlight == nil)
+        restarted.inFlight = 4; restarted.quiet = true
+        precondition(restarted.update(8,false,opts,20,resuming:true).tone == nil && restarted.inFlight == nil)
+        var clock = Cycle()
+        _ = clock.update(9,false,opts,2_000_000)
+        precondition(clock.update(9,false,opts,1000).tone == 4 && clock.next == 1015)
+        var limit = SimulationLimit()
+        limit.extend(at:5)
+        precondition(!limit.mustReturn(at:94,physical:(8,true),warning:20))
+        precondition(limit.mustReturn(at:95,physical:(80,false),warning:20))
+        precondition(limit.mustReturn(at:8,physical:(19,false),warning:20))
+        precondition(!limit.mustReturn(at:8,physical:(20,false),warning:20))
+        var longRun = Cycle(), alerts = 0, banners = 0
+        for t in 0..<(7*86400) {
+            let event = longRun.update(8,false,opts,Double(t))
+            if event.tone == 4 { alerts += 1 }
+            if event.notice == 4 { banners += 1 }
+        }
+        precondition(alerts == 40320 && banners == 1)
+        precondition(FileManager.default.isExecutableFile(atPath:helper.path))
+        registerPowerEvents()
+        precondition(source != nil)
+        let stale = source!
+        registerPowerEvents()
+        precondition(!CFRunLoopSourceIsValid(stale) && CFRunLoopSourceIsValid(source!))
+        CFRunLoopSourceInvalidate(source!); source = nil
+        print("PASS v1.15 upgrade, interrupted alert recovery, quiet and AC, simulation expiry and priority, clock correction, IOPS re-registration, 7-day simulated cadence",alerts)
         var c = Cycle()
         func feed(_ n:Int,_ t:Double,_ ac:Bool=false)->(Int?,Int?){ c.update(n,ac,opts,t) }
         precondition(feed(80,0) == (nil,nil))
@@ -658,15 +796,24 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
             precondition(feed(n,1) == (i,i))
             _ = feed(n+1,2); precondition(feed(n,3) == (nil,nil))
         }
-        precondition(feed(20,4).1 == nil && feed(19,5).1 == 3)
-        _ = feed(20,6); precondition(feed(19,64).1 == nil && feed(19,65).1 == 3)
+        precondition(feed(20,4) == (nil,nil) && feed(19,5) == (3,3))
+        _ = feed(20,6); precondition(feed(19,64).1 == nil && feed(19,65) == (nil,3))
         c.quiet = true
         c = try! JSONDecoder().decode(Cycle.self,from:JSONEncoder().encode(c))
-        precondition(feed(9,70).1 == nil && c.warning == 4 && c.quiet)
+        precondition(feed(9,70) == (4,nil) && c.warning == 4 && c.quiet)
         c.quiet = false
-        precondition(feed(10,84).1 == nil && feed(9,85).1 == 4)
+        precondition(feed(10,84).1 == nil && feed(9,85) == (nil,4))
         c.quiet = true; _ = feed(9,86,true); precondition(!c.quiet && c.reached == -1)
         precondition(feed(29,87) == (2,2) && feed(40,88).0 == nil)
+        var visualOff = opts; visualOff.visual = false
+        var noBanner = Cycle()
+        precondition(noBanner.update(5,false,visualOff,1) == (nil,4))
+        var silent = opts; silent.sound = false
+        var skipped = Cycle()
+        precondition(skipped.update(1,false,silent,1) == (4,nil))
+        precondition(skipped.update(1,false,silent,45) == (nil,nil))
+        precondition(skipped.update(1,true,silent,46) == (nil,nil))
+        precondition(skipped.update(1,false,silent,47) == (4,nil))
         var onceOpts = opts; onceOpts.seconds = [0,0]
         var onceCycle = Cycle()
         precondition(onceCycle.update(19,false,onceOpts,10).tone == 3)
@@ -684,12 +831,18 @@ class App:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate,NSMenu
         }
         hide(); precondition(!panel.isVisible); show(); toggle(); precondition(cycle.quiet && panel.isVisible)
         sim = (9,true); check(); precondition(!panel.isVisible && !cycle.quiet)
+        windowWillClose(Notification(name:NSWindow.willCloseNotification,object:prefs))
+        precondition(sim == nil && simulationLimit.until == nil)
+        audioFailed = true
+        updateSubtitle(4)
+        precondition(subtitle.stringValue.contains(tr("声音播放失败","Sound failed")))
+        audioFailed = false
         for i in 0..<5 { play(i); precondition(player?.url?.lastPathComponent == Library.original[i]+".wav") }
         opts.tones = ["Ocean-0","Ocean-deleted","Ocean-2","Ocean-3","Ocean-4"]
         precondition(selections == Library.original)
         opts.tones = nil
         testSounds()
-        print("PASS levels, bounce, cadence, mute, Codable, AC, skipped levels, panel(top-right), persistent menubar, sleep/wake handlers, settings, 5 audio decodes",battery() as Any)
+        print("PASS levels, bounce, cadence, mute, Codable, AC, skipped levels, panel(bottom-right), five entry banners with no repeat, persistent menubar, sleep/wake handlers, settings, 5 audio decodes",battery() as Any)
     }
 }
 if CommandLine.arguments.count == 3 {

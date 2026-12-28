@@ -11,8 +11,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>VoltBell</string>
 <key>CFBundleExecutable</key><string>VoltBell</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>24</string>
-<key>CFBundleShortVersionString</key><string>1.14</string>
+<key>CFBundleVersion</key><string>26</string>
+<key>CFBundleShortVersionString</key><string>1.16</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>LSUIElement</key><true/>
 <key>NSUserNotificationAlertStyle</key><string>banner</string>
@@ -21,7 +21,11 @@ PLIST
 mkdir -p build/VoltBell.iconset
 swift -module-cache-path "${TMPDIR:-/tmp}/VoltBell-SwiftCache-$UID" Icon.swift
 iconutil -c icns build/VoltBell.iconset -o "$app/Contents/Resources/VoltBell.icns"
-swiftc -module-cache-path "${TMPDIR:-/tmp}/VoltBell-SwiftCache-$UID" -swift-version 5 -O Core.swift Sounds.swift main.swift -o "$app/Contents/MacOS/VoltBell"
+mkdir -p "$app/Contents/Helpers"
+swiftc -parse-as-library -module-cache-path "${TMPDIR:-/tmp}/VoltBell-SwiftCache-$UID" -swift-version 5 -O AudioFallback.swift -o "$app/Contents/Helpers/VoltBellAudio"
+codesign --force --sign - "$app/Contents/Helpers/VoltBellAudio"
+codesign --verify --strict "$app/Contents/Helpers/VoltBellAudio"
+swiftc -module-cache-path "${TMPDIR:-/tmp}/VoltBell-SwiftCache-$UID" -swift-version 5 -O Core.swift Playback.swift Sounds.swift main.swift -o "$app/Contents/MacOS/VoltBell"
 rm -f "$app/Contents/Resources/Ocean-"{0,2,3,4}.wav
 ditto Audio "$app/Contents/Resources/"
 codesign --force --sign - "$app"

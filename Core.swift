@@ -13,12 +13,16 @@ struct Cycle: Codable {
     var reached = -1, warning = -1
     var quiet = false, hidden = false
     var next = 0.0
-    mutating func update(_ percent:Int, _ plugged:Bool, _ o:Options, _ time:Double) -> (notice:Int?, tone:Int?) {
+    // Optional for compatibility with cycles saved by earlier releases.
+    var inFlight: Int? = nil
+    mutating func update(_ percent:Int, _ plugged:Bool, _ o:Options, _ time:Double,
+                         resuming:Bool = false) -> (notice:Int?, tone:Int?) {
         if plugged { self = Cycle(); return (nil,nil) }
         let level = o.levels.indices.last { $0 < 3 ? percent <= o.levels[$0] : percent < o.levels[$0] } ?? -1
         let fresh = level > reached
         reached = max(reached,level)
-        let notice = fresh && level < 3 && o.visual ? level : nil
+        // Send a banner on entry, independent of audio and of the floating panel.
+        let notice = fresh && o.visual ? level : nil
         var play = fresh && level < 3
         // Two percentage points of recovery are required to leave a warning.
         if level > warning && level >= 3 {
@@ -29,6 +33,19 @@ struct Cycle: Codable {
             warning = level >= 3 ? level : -1
             if warning == 3 { next = o.seconds[0] > 0 ? time + Double(o.seconds[0]) : 1e15 }
         }
+        if resuming {
+            // Recover only the interrupted sound, never replay an old level or bypass mute.
+            if let pending = inFlight, pending >= 0, pending == max(level,warning),
+               !quiet, o.sound {
+                if warning >= 3 { next = time } else { play = true }
+            }
+            inFlight = nil
+        }
+        if warning >= 3 {
+            // A backwards wall-clock correction must not postpone a repeating alert for hours.
+            let period = o.seconds[warning-3]
+            if period > 0 && next > time + Double(period) + 1 { next = time }
+        }
         if warning >= 3 && time >= next {
             let sec = o.seconds[warning-3]
             next = sec > 0 ? time + Double(sec) : 1e15
@@ -37,6 +54,15 @@ struct Cycle: Codable {
         return (notice, play && !quiet && o.sound ? max(level,warning) : nil)
     }
 }
+struct SimulationLimit {
+    var until: Double?
+    mutating func extend(at now:Double) { until = now + 90 }
+    func mustReturn(at now:Double, physical:(Int,Bool)?, warning:Int) -> Bool {
+        if let (percent,ac) = physical, !ac && percent < warning { return true }
+        return until.map { now >= $0 } ?? false
+    }
+}
+
 func wave(_ i:Int) -> Data {
     let notes = [[560,390],[590,365],[610,410,295],[600,405,270],[630,465,345,245]][i]
     let step = [0.185,0.177,0.148,0.137,0.105][i]

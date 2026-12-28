@@ -120,11 +120,8 @@ struct PowerEdge {
 }
 extension App {
     func playDisconnect()->Bool {
-        guard opts.unplugSound == true, opts.sound, !cycle.quiet, let url = Bundle.main.url(forResource:"Ocean-power-unplug",withExtension:"wav"),
-              let cue = try? AVAudioPlayer(contentsOf:url) else { return false }
-        player?.stop()
-        player = cue
-        cue.volume = 0.4
+        guard opts.unplugSound == true, opts.sound, !cycle.quiet, let url = Bundle.main.url(forResource:"Ocean-power-unplug",withExtension:"wav") else { return false }
+        let cue = output(url, nil, 0.4, "unplug")
         return checking || cue.play()
     }
 }
